@@ -11,13 +11,17 @@ import net.minecraft.world.level.storage.LevelStorage;
 import net.minecraft.world.level.storage.LevelSummary;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.RegisterCommandsEvent;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.level.LevelEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
+import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.event.lifecycle.FMLDedicatedServerSetupEvent;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 import net.pcal.fastback.logging.SystemLogger;
 import net.pcal.fastback.logging.UserMessage;
+import net.pcal.fastback.mod.AutosaveTickGate;
 import net.pcal.fastback.mod.LifecycleListener;
 import net.pcal.fastback.mod.MinecraftProvider;
 import org.slf4j.LoggerFactory;
@@ -43,6 +47,8 @@ class ForgeCommonProvider implements MinecraftProvider {
     private MinecraftServer logicalServer;
     private LifecycleListener lifecycleListener = null;
     private Runnable autoSaveListener;
+    private final AutosaveTickGate autosaveGate = new AutosaveTickGate();
+    private boolean autosaveEventsEnabled;
     private boolean isWorldSaveEnabled;
 
     ForgeCommonProvider() {
@@ -51,6 +57,8 @@ class ForgeCommonProvider implements MinecraftProvider {
         MinecraftForge.EVENT_BUS.addListener(this::onServerStartupEvent);
         MinecraftForge.EVENT_BUS.addListener(this::onServerStoppingEvent);
         MinecraftForge.EVENT_BUS.addListener(this::onRegisterCommandEvent);
+        MinecraftForge.EVENT_BUS.addListener(this::onLevelSaveEvent);
+        MinecraftForge.EVENT_BUS.addListener(this::onServerTickEvent);
     }
 
 
@@ -64,9 +72,13 @@ class ForgeCommonProvider implements MinecraftProvider {
     private void onServerStartupEvent(ServerStartedEvent event) {
         this.logicalServer = event.getServer();
         requireNonNull(this.lifecycleListener).onWorldStart();
+        autosaveGate.reset();
+        autosaveEventsEnabled = true;
     }
 
     private void onServerStoppingEvent(ServerStoppingEvent event) {
+        autosaveEventsEnabled = false;
+        autosaveGate.reset();
         requireNonNull(this.lifecycleListener).onWorldStop();
         this.logicalServer = null;
     }
@@ -78,14 +90,23 @@ class ForgeCommonProvider implements MinecraftProvider {
         commandDispatcher.register(backupCommand);
     }
 
-    /**
-     TODO This one isn't it.  We need to hear about it when an autosaves (and only autosaves) are completed.
-     Might have to delve into Forge mixins to do this.
-     private void onLevelSaveEvent(LevelEvent.Save event) {
-     provider.onAutoSaveComplete();
-     }
-     **/
+    // LevelEvent.Save is per dimension, and can also fire on manual saves.
+    // Observe the vanilla autosave tick and notify once, after the entire server tick finishes.
+    private void onLevelSaveEvent(LevelEvent.Save event) {
+        if (!autosaveEventsEnabled || logicalServer == null || !logicalServer.isOnThread()) return;
+        if (event.getLevel() instanceof ServerWorld world && world.getServer() == logicalServer
+                && !world.savingDisabled) {
+            autosaveGate.recordSave(logicalServer.getTicks());
+        }
+    }
 
+    private void onServerTickEvent(TickEvent.ServerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || !autosaveEventsEnabled
+                || logicalServer == null || event.getServer() != logicalServer) return;
+        if (autosaveGate.finishTick(logicalServer.getTicks())) {
+            onAutoSaveComplete();
+        }
+    }
 
     // ======================================================================
     // Protected
@@ -135,13 +156,16 @@ class ForgeCommonProvider implements MinecraftProvider {
 
     @Override
     public String getModVersion() {
-        return "0.15.3+1.20.1-alpha"; //FIXME
+        return ModList.get().getModContainerById(MOD_ID)
+                .map(container -> container.getModInfo().getVersion().toString())
+                .orElse("unknown");
     }
 
-    //FIXME!!
     void onAutoSaveComplete() {
-        syslog().debug("onAutoSaveComplete");
-        this.autoSaveListener.run();
+        syslog().debug("Forge autosave completed");
+        if (this.autoSaveListener != null) {
+            this.autoSaveListener.run();
+        }
     }
 
     @Override
