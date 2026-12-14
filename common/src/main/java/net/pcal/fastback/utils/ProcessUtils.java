@@ -48,6 +48,7 @@ public class ProcessUtils {
         syslog().debug("Executing " + String.join(" ", args));
         final ProcessBuilder pb = new ProcessBuilder(args);
         final Map<String, String> env = pb.environment();
+        env.putAll(envOriginal);
         // Output a few values that are important for debugging; don't indiscriminately dump everything or someone's going
         // to end up uploading a bunch of passwords into pastebin.
         syslog().debug("PATH: " + env.get("PATH"));
@@ -71,7 +72,7 @@ public class ProcessUtils {
         } catch (IOException | InterruptedException e) {
             throw new ProcessException(args, 0, errorBuffer, e);
         }
-        if (exit != 0) {
+        if (throwOnNonZero && exit != 0) {
             throw new ProcessException(args, exit, errorBuffer);
         }
         return exit;
@@ -165,6 +166,17 @@ public class ProcessUtils {
             if (readAny) {
                 continue;
             } else if (!process.isAlive()) {
+                // The process may exit before its final output becomes visible to ready().
+                if (stdoutReader != null) {
+                    int read;
+                    while ((read = stdoutReader.read(buffer)) != -1) stdoutSink.write(buffer, 0, read);
+                }
+                if (stderrReader != null) {
+                    int read;
+                    while ((read = stderrReader.read(buffer)) != -1) stderrSink.write(buffer, 0, read);
+                }
+                stdoutSink.flush();
+                stderrSink.flush();
                 return process.exitValue();
             } else {
                 try {

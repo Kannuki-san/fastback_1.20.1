@@ -36,6 +36,8 @@ import org.eclipse.jgit.transport.URIish;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -83,8 +85,10 @@ abstract class PushUtils {
                 return;
             }
             final Git jgit = repo.getJGit();
-            final Collection<Ref> remoteBranchRefs = jgit.lsRemote().setHeads(true).setTags(false).
-                    setRemote(conf.getString(REMOTE_NAME)).call();
+            final String remoteName = conf.getString(REMOTE_NAME);
+            final Collection<String> remoteBranchRefs = conf.getBoolean(IS_NATIVE_GIT_ENABLED)
+                    ? native_lsRemote(repo.getWorkTree().toPath(), remoteName)
+                    : jgit_lsRemote(jgit, remoteName);
             final ListMultimap<WorldId, SnapshotId> snapshotsPerWorld =
                     SnapshotIdUtils.getSnapshotsPerWorld(remoteBranchRefs, repo.getSidCodec());
             if (conf.getBoolean(IS_UUID_CHECK_ENABLED)) {
@@ -127,7 +131,7 @@ abstract class PushUtils {
         final GitConfig conf = repo.getConfig();
         String remoteName = conf.getString(REMOTE_NAME);
         final String[] push = {"git", "-C", worktree.getAbsolutePath(), "-c", "push.autosetupremote=false", "push", "--progress", "--set-upstream", remoteName, branchNameToPush};
-        final Map<String, String> env = Map.of("GIT_LFS_FORCE_PROGRESS", "1");
+        final Map<String, String> env = Map.of("GIT_LFS_FORCE_PROGRESS", "1", "GIT_TERMINAL_PROMPT", "0");
         final Consumer<String> outputConsumer = line -> log.update(styledRaw(line, NATIVE_GIT));
         doExec(push, env, outputConsumer, outputConsumer);
         syslog().debug("End native_push");
@@ -139,6 +143,34 @@ abstract class PushUtils {
         syslog().info("Doing simple push of " + branchNameToPush);
         jgit.push().setProgressMonitor(pm).setRemote(remoteName).
                 setRefSpecs(new RefSpec(branchNameToPush + ":" + branchNameToPush)).call();
+    }
+
+    // Backport upstream #385 and #389. Keep transport errors distinct from an empty remote.
+    static Collection<String> native_lsRemote(final Path worktree, final String remoteName)
+            throws ProcessException, IOException {
+        final List<String> lines = new ArrayList<>();
+        doExec(new String[]{"git", "-C", worktree.toAbsolutePath().toString(), "ls-remote", "--heads", remoteName},
+                Map.of("GIT_TERMINAL_PROMPT", "0"), lines::add, unused -> {});
+        return parseRemoteHeads(lines);
+    }
+
+    static Collection<String> parseRemoteHeads(final List<String> lines) throws IOException {
+        final List<String> refs = new ArrayList<>();
+        for (String line : lines) {
+            if (line.isBlank()) continue;
+            final String[] parts = line.split("\t", -1);
+            if (parts.length != 2 || !parts[0].matches("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
+                    || !parts[1].startsWith("refs/heads/") || parts[1].length() <= "refs/heads/".length()) {
+                throw new IOException("Unexpected git ls-remote output");
+            }
+            refs.add(parts[1]);
+        }
+        return refs;
+    }
+
+    static Collection<String> jgit_lsRemote(final Git jgit, final String remoteName) throws GitAPIException {
+        return jgit.lsRemote().setHeads(true).setTags(false).setRemote(remoteName).call()
+                .stream().map(Ref::getName).toList();
     }
 
     /**
@@ -174,7 +206,7 @@ abstract class PushUtils {
             } else {
                 final Collection<Ref> localBranchRefs = jgit.branchList().call();
                 final ListMultimap<WorldId, SnapshotId> localSnapshotsPerWorld =
-                        SnapshotIdUtils.getSnapshotsPerWorld(localBranchRefs, repo.getSidCodec());
+                        SnapshotIdUtils.getSnapshotsPerWorld(localBranchRefs.stream().map(Ref::getName).toList(), repo.getSidCodec());
                 final List<SnapshotId> localSnapshots = localSnapshotsPerWorld.get(worldUuid);
                 remoteSnapshots.retainAll(localSnapshots);
                 if (remoteSnapshots.isEmpty()) {

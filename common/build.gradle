@@ -11,6 +11,8 @@ dependencies {
     compileOnly("org.eclipse.jgit:org.eclipse.jgit:${project.jgit_version}") { transitive = false }
 
     // JUnit
+    testImplementation("org.eclipse.jgit:org.eclipse.jgit:${project.jgit_version}")
+    testImplementation("org.junit.jupiter:junit-jupiter:${project.junit_jupiter_version}")
     testImplementation ('junit:junit:4.13.1') { transitive = false } //KILL?
     testImplementation ("org.junit.jupiter:junit-jupiter-api:${project.junit_jupiter_version}") { transitive = false }
     testRuntimeOnly ("org.junit.jupiter:junit-jupiter-engine:${project.junit_jupiter_version}") { transitive = false }
@@ -31,12 +33,5 @@ processResources {
     copy {
         from "$projectDir/src/main/resources/assets/fastback/lang"
         into "$buildDir/resources/main/data/fastback/lang"
-    }
-}
-sourceSets {
-    test {
-        java {
-            srcDirs = [ "common/src/test"]  // Note @Peter's comment below
-        }
     }
 }

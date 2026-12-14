@@ -95,7 +95,7 @@ abstract class RestoreUtils {
     }
 
     private static void native_restoreSnapshot(final String branchName, final Path restoreTargetDir, final String repoUri, final UserLogger ulog) throws ProcessException {
-        final Map<String, String> env = Map.of("GIT_LFS_FORCE_PROGRESS", "1");
+        final Map<String, String> env = Map.of("GIT_LFS_FORCE_PROGRESS", "1", "GIT_TERMINAL_PROMPT", "0");
         final Consumer<String> outputConsumer = line -> ulog.update(styledRaw(line, NATIVE_GIT));
         final String restoreTargetDirStr = restoreTargetDir.toString();
         syslog().debug("Cloning repo at " + repoUri);

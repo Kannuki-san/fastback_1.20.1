@@ -187,9 +187,9 @@ class RepoImpl implements Repo {
 
     @Override
     public Set<SnapshotId> getLocalSnapshots() throws IOException {
-        final JGitSupplier<Collection<Ref>> refProvider = () -> {
+        final JGitSupplier<Collection<String>> refProvider = () -> {
             try {
-                return jgit.branchList().call();
+                return jgit.branchList().call().stream().map(Ref::getName).toList();
             } catch (GitAPIException e) {
                 throw new IOException(e);
             }
@@ -205,10 +205,12 @@ class RepoImpl implements Repo {
     public Set<SnapshotId> getRemoteSnapshots() throws IOException {
         final GitConfig conf = GitConfig.load(jgit);
         final String remoteName = conf.getString(REMOTE_NAME);
-        final JGitSupplier<Collection<Ref>> refProvider = () -> {
+        final JGitSupplier<Collection<String>> refProvider = () -> {
             try {
-                return jgit.lsRemote().setRemote(remoteName).setHeads(true).call();
-            } catch (GitAPIException e) {
+                return conf.getBoolean(IS_NATIVE_GIT_ENABLED)
+                        ? PushUtils.native_lsRemote(getWorkTree().toPath(), remoteName)
+                        : PushUtils.jgit_lsRemote(jgit, remoteName);
+            } catch (GitAPIException | ProcessException e) {
                 throw new IOException(e);
             }
         };
